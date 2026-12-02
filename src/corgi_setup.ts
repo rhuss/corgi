@@ -2760,13 +2760,6 @@ export class Menu implements LinkSource {
         ["←→", i18n.t`adjust`],
         ["esc", i18n.t`back`],
       ];
-    if (this.dropdown)
-      return [
-        ["type", i18n.t`search`],
-        ["↑↓", i18n.t`move`],
-        ["enter", i18n.t`use`],
-        ["esc", i18n.t`back`],
-      ];
     if (this.model_picker)
       return this.model_picker.searching
         ? [

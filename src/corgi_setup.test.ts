@@ -2034,7 +2034,7 @@ test("the automatic palette editor chooses colors, resets entries and returns to
     color: null,
     all: true,
   });
-  expect(menu.escape()).toBe(true);
+  expect(menu.escape(s, prefs)).toBe(true);
   expect(menu.trick_palette_ref).toBeNull();
 });
 
