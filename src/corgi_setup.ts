@@ -703,6 +703,7 @@ export class Menu implements LinkSource {
     return menu;
   }
   close(): void {
+    this.closed = true;
     this.log = null;
     this.log_card = null;
     this.closed = true;
@@ -884,6 +885,12 @@ export class Menu implements LinkSource {
       this.log ??= new eventLogView.View();
     }
     if (this.cursor === this.log_card?.index && this.log?.key(byte)) return true;
+    if (this.dropdown) {
+      if ([13, 27, 9, 14, 16].includes(byte)) return false;
+      this.palette_query.key(byte);
+      this.searchedPalette();
+      return true;
+    }
     const models = this.model_picker;
     if (models) {
       // Enter, Esc and Tab, and Space outside a search, go on to pick, close or move.
@@ -922,6 +929,14 @@ export class Menu implements LinkSource {
     }
     if (this.log && keys.parse(text) === "shift_tab" && this.tabLog()) return true;
     if (this.cursor === this.log_card?.index && this.log?.sequence(text)) return true;
+    if (this.dropdown) {
+      const k = keys.parse(text);
+      if (k === "up" || k === "down" || k === "shift_tab" || (k === "left" && !this.palette_query.len)) return false;
+      const before = this.palette_query.name();
+      this.palette_query.sequence(text);
+      if (before !== this.palette_query.name()) this.searchedPalette();
+      return true;
+    }
     const models = this.model_picker;
     if (models) {
       // Left goes back, unless there's a search to keep.
@@ -942,6 +957,11 @@ export class Menu implements LinkSource {
     }
     if (this.log?.typing && this.log.search)
       return this.log.search.pasteByte(byte === 9 || byte === 10 || byte === 13 ? 32 : byte);
+    if (this.dropdown) {
+      this.palette_query.pasteByte(byte);
+      this.searchedPalette();
+      return;
+    }
     if (this.model_picker) {
       // A pasted line searches; its breaks are spaces.
       const typed = byte === 9 || byte === 10 || byte === 13 ? 32 : byte;
@@ -2957,13 +2977,6 @@ export class Menu implements LinkSource {
         ["end", this.sliderHere(s, prefs) === "workspace_tint" ? i18n.t`strong` : i18n.t`bright`],
         ["↑↓", i18n.t`move`],
         ["←→", i18n.t`adjust`],
-        ["esc", i18n.t`back`],
-      ];
-    if (this.dropdown)
-      return [
-        ["type", i18n.t`search`],
-        ["↑↓", i18n.t`move`],
-        ["enter", i18n.t`use`],
         ["esc", i18n.t`back`],
       ];
     if (this.model_picker)
