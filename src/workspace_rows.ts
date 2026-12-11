@@ -17,6 +17,9 @@ export interface Sources {
   /** The run of cards whose moves animate, as one machine's daemon orders
    * them; null for a card whose moves never do. */
   group(key: Workspace): number | null;
+  /** Whether a card moved into or out of a part of the list, such as the
+   * active section, which its run's order alone may not show. */
+  crossed?(key: Workspace): boolean;
   /** Whether a card gone from the list was auto-archived. */
   archived(key: Workspace): boolean;
 }
@@ -115,6 +118,7 @@ export class State {
     // its order are the ones that moved.
     for (const run of groups.values())
       for (const i of sidebarRows.outOfOrder(run.map(key => was.get(key)!))) moving.add(run[i]);
+    for (const key of keys) if (sources.crossed?.(key)) moving.add(key);
     // Rearranged across machines, or where nothing animates: no motion.
     if (moving.size === 0 && !same(keys, shown)) return this.snap(keys);
     for (const key of shown) {
