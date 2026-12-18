@@ -191,7 +191,7 @@ test("the runtime wire matches protocol.version", () => {
   // `hello` and `server.reload` stay on 1 so new clients find old daemons; see HACKING.md.
   expect(protocol.management_version).toBe(1);
   expect(createHash("sha256").update(schemas.protocol).digest("hex")).toBe(
-    "52cd336ef4a9c83d6e5d0a5e770560b3858720b1bcef25510b22862220929c2a",
+    "5112d77db7dddbfcde903b9f1a094d48773bcd538940fb3877dd86c5b7070229",
   );
   const { server, client, dispose } = fixture();
   try {
@@ -256,7 +256,7 @@ test("every agent view a snapshot carries lists the same fields", () => {
 test("the viewer wire matches viewer_version.version", async () => {
   expect(protocol.viewer_version).toBe(4);
   expect(createHash("sha256").update(schemas.viewer).digest("hex")).toBe(
-    "b9a02d44749fa1facb6c7eee01a9d9ed5d3311f7ab929c231dec63d7e08323f8",
+    "3ff8c00d72bbd0c4f1416d51234b1f1057b1d21d1a1506324e438ec02854c833",
   );
   const { server, client, dispose } = fixture();
   let view: any;

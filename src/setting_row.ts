@@ -54,6 +54,7 @@ export function fill(w: Writer, x: number, y: number, width: number, here: boole
  * options keep their ● and ○. */
 export interface Toggle {
   label: string;
+  indent?: number;
   on: boolean;
   /** Whether the cursor is on the row. */
   here: boolean;
@@ -81,7 +82,7 @@ export function drawToggle(w: Writer, x: number, y: number, width: number, t: To
     t.on && !disabled ? p.accent : p.quiet,
     disabled,
     t.detail,
-    t.flush ? x + 4 : x + 6,
+    t.flush ? x + 4 : x + (t.indent ?? 6),
   );
 }
 /** A dropdown setting's row: its name, and the choice in use with ▾ at the
@@ -95,8 +96,17 @@ export function drawChoice(
   choice: string,
   on: boolean,
   here: boolean,
+  color?: Rgb,
+  color_width = displayWidth(choice),
 ): void {
   const p = fill(w, x, y, width, here);
+  if (color) {
+    const value = "   " + choice + " ".repeat(sat(color_width, displayWidth(choice))) + " ▾";
+    drawValue(w, p, x, y, width, label, value, p.label);
+    w.write(at(x + width - 2 - displayWidth(value), y));
+    palette.chips(w, [color], 2, p.background);
+    return;
+  }
   drawValue(w, p, x, y, width, label, `${on ? "●" : "○"} ${choice} ▾`, on ? p.accent : p.quiet);
 }
 /** A slider's row: its name where options keep their marks, and its level at
