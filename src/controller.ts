@@ -3244,8 +3244,11 @@ export class Controller {
     return this.runtime.workspaces.items.filter(ws => ws.archived && ws.id !== this.current().id);
   }
   /** Archived workspaces stay out of agent lists and jumps until one is opened. */
-  private archivedAway(id: number): boolean {
-    return id !== this.current().id && this.runtime.workspaces.items.some(ws => ws.id === id && ws.archived);
+  private archivedAway(id: number, machine = this.machine): boolean {
+    return (
+      (machine !== this.machine || id !== this.current().id) &&
+      machine.runtime.workspaces.items.some(ws => ws.id === id && ws.archived)
+    );
   }
   archivedWorkspaceEntries(): sidebar.ArchivedWorkspace[] {
     return this.archivedWorkspaces().map(ws => ({
@@ -5132,20 +5135,40 @@ export class Controller {
         return i18n.t` Could not change pane or workspace state`;
     }
   }
+  /** Jumps to an agent, on any connected machine, that waits for input, else
+   * to one that finished unseen: the pane that has waited longest, or with
+   * none a headless session, this machine's first. */
   private attention(): void {
-    // Archived workspaces stay out of jumps until one is opened.
-    const target = attention.pick(
-      {
-        panes: this.runtime.panes.filter(p => !this.archivedAway(this.runtime.workspaces.owner(p.id)?.id ?? 0)),
-        sessions: this.runtime.sessions.filter(session => !this.archivedAway(session.workspace)),
-      },
-      this.focused()?.id ?? null,
+    // Archived workspaces stay out of jumps until one is opened. Each agent
+    // gets an id unique across machines, its index in refs. A headless session
+    // sorts after every pane of its kind, so one waiting for input still comes
+    // before a pane that finished.
+    const machines = [this.machine, ...this.otherMachines()],
+      refs: viewerRef.Agent[] = [];
+    const panes = machines.flatMap(machine =>
+      machine.runtime.panes
+        .filter(p => !this.archivedAway(machine.runtime.workspaces.owner(p.id)?.id ?? 0, machine))
+        .map(p => ({ id: refs.push(viewerRef.pane(machine.id, p.id)) - 1, agent: p.agent })),
     );
-    if (!target) this.notice(i18n.t` Nothing needs your attention`);
-    else if ("pane" in target) {
-      this.focusPane(target.pane);
+    const sessions = machines.flatMap(machine =>
+      machine.runtime.sessions
+        .filter(session => !this.archivedAway(session.workspace, machine))
+        .map(session => ({
+          id: refs.push(viewerRef.headless(machine.id, session.id)) - 1,
+          agent: { attention: session.attention, state: session.state, changed_at: Number.MAX_SAFE_INTEGER },
+        })),
+    );
+    const focused = this.focused();
+    const target = attention.pick(
+      { panes: [...panes, ...sessions], sessions: [] },
+      focused ? refs.indexOf(viewerRef.pane(this.machine.id, focused.id)) : null,
+    );
+    const ref = target && "pane" in target ? refs[target.pane]! : null;
+    if (ref === null) this.notice(i18n.t` Nothing needs your attention`);
+    else if (viewerRef.isPane(ref)) {
+      this.selectPane(ref);
       this.dirty = true;
-    } else this.selectAgent(viewerRef.headless(this.machine.id, target.session.id));
+    } else this.selectAgent(ref);
   }
   async perform(act: Action): Promise<void> {
     this.message = "";
