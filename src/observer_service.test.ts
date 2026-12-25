@@ -20,6 +20,8 @@ import { Result as UsageResult } from "./usage/worker";
 import { Counts } from "./usage/tokens";
 import { Reading } from "./usage/context_window";
 import { per_session } from "./held_hooks";
+import { max_actors } from "./conversations";
+import * as log from "./log";
 import { Workspace } from "./workspace";
 import {
   snapshotActor,
@@ -82,6 +84,36 @@ function fixture() {
   return { server, pane, terminal, registry: server.runtime.conversations };
 }
 
+test("a conversation the full registry refuses stops neither the others nor the cleanup", async () => {
+  const { server, pane, registry } = fixture(),
+    known = registry.get("codex", id),
+    workers = start(server);
+  pane.attachment.select(known);
+  while (registry.items.length < max_actors) registry.get("codex", `gone-${registry.items.length}`);
+  const request = (actor: number) => ({ pane: pane.id, pid: 42, actor, generation: pane.attachment.generation });
+  const refused = new Snapshot(request(0), "new", "working"),
+    followed = new Snapshot(request(known.id), id, "working");
+  refused.observed_at = followed.observed_at = Number(micros());
+  let snapshots = [refused, followed];
+  const observer = { reconcile() {}, stop() {}, takeMissed: () => [], take: () => snapshots.splice(0) };
+  pane.detectionDue = () => false;
+  workers.observers = new Map([["codex\0", { provider: "codex", account: "", observer: observer as any }]]);
+  const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
+  log.configure("serve", {});
+  try {
+    await tick(server);
+    expect(known.state.state).toBe("working");
+    expect(registry.items).toEqual([known]);
+    while (registry.items.length < max_actors) registry.get("codex", `gone-${registry.items.length}`);
+    workers.detected = 0;
+    snapshots = [refused];
+    await tick(server);
+    expect(stderr.mock.calls.filter(([line]) => String(line).includes("TooManyConversations"))).toHaveLength(1);
+  } finally {
+    log.configure("");
+    stderr.mockRestore();
+  }
+});
 test("Codex title observation reads current identity once per reconciliation", () => {
   const { server, pane, terminal } = fixture();
   pane.attachment.provisional.provider = "codex";

@@ -9,7 +9,7 @@ import { Conversation, hash } from "./activity/summary";
 import { Timeline } from "./activity/timeline";
 import { View, Tokens, Counter } from "./usage/live";
 import { Reading, Points } from "./usage/context_window";
-import { Agent, Provider, Text, type Presence } from "./agents";
+import { Agent, Provider, Text, type Presence, type State } from "./agents";
 import type { Outcome } from "./observation";
 import { Model } from "./providers/model";
 import { PromptWatch } from "./detection";
@@ -18,6 +18,9 @@ import { adapter } from "./providers";
 import * as worktrees from "./worktrees";
 const log = getLogger("conversations");
 export const max_actors = 1024;
+/** From here on finished subagents make room, so new conversations still fit. */
+export const crowded_actors = max_actors - 128;
+const finished = (state: State) => state !== "working" && state !== "blocked" && state !== "initializing";
 export type ActorId = number & { readonly __actorId: unique symbol };
 export class Actor {
   static Id = {
@@ -418,7 +421,8 @@ export class Registry {
     return actor;
   }
   /** Forgets every conversation but those in `keep`, their parents and
-   * their children. Returns whether it forgot any. */
+   * their children. A crowded registry also forgets its oldest finished
+   * subagents. Returns whether it forgot any. */
   prune(keep: ReadonlySet<ActorId>) {
     const kept = new Set<ActorId>();
     for (const actor of this.items) {
@@ -437,6 +441,7 @@ export class Registry {
           grew = true;
         }
     }
+    this.makeRoom(kept, keep);
     if (kept.size === this.items.length) return false;
     log.event({
       kind: "conversation.forgot",
@@ -445,6 +450,27 @@ export class Registry {
     });
     this.items = this.items.filter(actor => kept.has(actor.id));
     return true;
+  }
+  /** Takes the oldest finished subagents out of `kept` until it is no longer
+   * crowded, but none in `keep` and none whose own subagents stay. */
+  private makeRoom(kept: Set<ActorId>, keep: ReadonlySet<ActorId>) {
+    if (kept.size <= crowded_actors) return;
+    const children = new Map<ActorId, number>(),
+      count = (parent: ActorId) => children.get(parent) ?? 0;
+    for (const actor of this.items)
+      if (kept.has(actor.id) && actor.parent !== null) children.set(actor.parent, count(actor.parent) + 1);
+    const oldest = this.items
+      .filter(a => kept.has(a.id) && a.parent !== null && !keep.has(a.id) && finished(a.state.state))
+      .sort((a, b) => a.observed_at - b.observed_at);
+    for (let freed = true; freed;) {
+      freed = false;
+      for (const actor of oldest) {
+        if (kept.size <= crowded_actors) return;
+        if (count(actor.id) || !kept.delete(actor.id)) continue;
+        children.set(actor.parent!, count(actor.parent!) - 1);
+        freed = true;
+      }
+    }
   }
   linkChild(parent: Actor, child: Actor) {
     if (parent.state.provider !== child.state.provider || (child.parent !== null && child.parent !== parent.id))
@@ -565,6 +591,8 @@ export class Registry {
     }
     parent.children_observed_at = Math.max(parent.children_observed_at, snapshot.observed_at);
     for (const meta of snapshot.children) {
+      if (this.items.length >= crowded_actors && finished(meta.state) && !this.find(parent.provider(), meta.session))
+        continue;
       let child: Actor;
       try {
         child = this.get(parent.provider(), meta.session);

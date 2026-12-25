@@ -29,6 +29,9 @@ import * as agentRetry from "./agent_retry";
 import type { Title } from "./pane/terminal";
 import type { Actor } from "./conversations";
 import { HeldHooks, type Held } from "./held_hooks";
+import * as errors from "./errors";
+import { Failure } from "./failure";
+import { getLogger } from "./log";
 
 type LiveCommentary = {
   turn_epoch: number;
@@ -46,9 +49,12 @@ type Workers = {
   commentary: WeakMap<Actor, LiveCommentary>;
   /** Hooks about conversations no pane shows yet. */
   held: HeldHooks;
+  /** Why new conversations can't be followed. */
+  refused: Failure;
   detected: number;
   settling: number;
 };
+const log = getLogger("observer");
 const services = new WeakMap<Server, Workers>();
 export function start(server: Server) {
   if (services.has(server)) return services.get(server)!;
@@ -70,6 +76,7 @@ export function start(server: Server) {
       ),
     commentary: new WeakMap<Actor, LiveCommentary>(),
     held: new HeldHooks(),
+    refused: new Failure(),
     detected: 0,
     settling: 0,
   };
@@ -185,7 +192,15 @@ export function snapshotActor(server: Server, provider: Provider, snapshot: Snap
     if (pane.attachment.actor) pane.attachment.side = true;
     return null;
   }
-  const actor = runtime.conversations.get(provider, snapshot.session);
+  let actor: Actor;
+  try {
+    actor = runtime.conversations.get(provider, snapshot.session);
+  } catch (error) {
+    if (!errors.is(error, "TooManyConversations")) throw error;
+    if (start(server).refused.changed(error)) log.warn("could not follow a new conversation", { err: error });
+    return null;
+  }
+  services.get(server)?.refused.clear();
   if (snapshot.request.pid > 0) actor.pid = snapshot.request.pid;
   // The snapshot, applied next, speaks for the hooks sent before it was read.
   show(server, pane, actor, snapshot.lifecycle ? BigInt(snapshot.observed_at) : 0n);
