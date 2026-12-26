@@ -5,6 +5,7 @@ import * as process_name from "./process_name";
 import type { Identity } from "./account_identity";
 import * as trickPalette from "./trick_palette";
 import * as agentOrder from "./agent_order";
+import type * as agentMessage from "./agent_message";
 
 export const version = 2;
 export const max_bytes = 65536;
@@ -38,6 +39,9 @@ export interface Snapshot {
   agents: Agent[];
   workspaces: { id: number; name: string; cwd: string }[];
 }
+/** How `corgi.message` reached its agent. Tricks name agents by ID, so the
+ * daemon's resolved target stays out of the reply. */
+export type Sent = Pick<agentMessage.Sent, "delivery" | "queued">;
 export const metadata_events = ["snapshot", "agent.changed", "agent.removed", "hook"] as const;
 export const events = [...metadata_events, "transcript"] as const;
 export type EventName = (typeof events)[number];
@@ -60,12 +64,16 @@ export interface Span {
   italic?: boolean;
 }
 export const max_nodes = 128;
+export const max_card_nodes = 256;
 export const max_depth = 8;
 export type Element =
   | { kind: "text"; spans: Span[] }
   | { kind: "button"; spans: Span[]; action: string; slot?: string }
   | { kind: "row"; children: Element[] }
-  | { kind: "column"; children: Element[] };
+  | { kind: "column"; children: Element[] }
+  /** In a card only: a divider across it, and a row's free room. */
+  | { kind: "rule" }
+  | { kind: "gap" };
 export const surfaces = ["sidebar", "popover", "pane"] as const;
 export type Surface = (typeof surfaces)[number];
 export type UiEvent = `ui:agent.${Surface}`;
@@ -87,7 +95,28 @@ export interface Overlay {
   lines: Span[][];
   content?: Element;
 }
-export type View = Decoration | Overlay;
+/** What a title item opens: the viewer places it, frames it and gives it the keys. */
+export interface Card {
+  title: Span[];
+  note?: Span[];
+  /** The question the card asks: a new one opens it by itself. */
+  open?: string;
+  content: Element;
+}
+export const max_open = 80;
+/** One line in the sidebar title row, left of `[ + ]`; at most one per trick. */
+export interface Title {
+  kind: "title";
+  spans: Span[];
+  color?: Color;
+  action?: string;
+  slot?: string;
+  card?: Card;
+  /** The trick whose card this is, as the daemon tells viewers. */
+  trick?: string;
+}
+export const max_title_width = 4;
+export type View = Decoration | Overlay | Title;
 export type Command =
   | { op: "palette.define"; name: string; colors?: Color[] }
   | { op: "palette.assign"; name: string; key: string }
@@ -236,11 +265,13 @@ export function spans(value: unknown): Span[] {
     };
   });
 }
+type Parent = "row" | "column" | null;
 /** Bound both depth and total work, including trees sent by raw programs. */
-export function element(value: unknown, local = false): Element {
+export function element(value: unknown, local = false, card = false): Element {
+  const limit = card ? max_card_nodes : max_nodes;
   let count = 0;
-  const read = (value: unknown, depth: number): Element => {
-    if (++count > max_nodes || depth >= max_depth) throw Error("DrawingTooLarge");
+  const read = (value: unknown, depth: number, parent: Parent, in_row: boolean): Element => {
+    if (++count > limit || depth >= max_depth) throw Error("DrawingTooLarge");
     const source = object(value);
     switch (source.kind) {
       case "text":
@@ -255,15 +286,29 @@ export function element(value: unknown, local = false): Element {
           ...(source.slot === undefined ? {} : { slot: reference(string(source.slot, local ? 120 : 160)) }),
         };
       case "row":
-      case "column":
+      case "column": {
         fields(source, ["kind", "children"]);
-        if (!Array.isArray(source.children) || source.children.length > max_nodes) throw Error("DrawingTooLarge");
-        return { kind: source.kind, children: source.children.map(child => read(child, depth + 1)) };
+        if (!Array.isArray(source.children) || source.children.length > limit) throw Error("DrawingTooLarge");
+        const kind = source.kind;
+        return {
+          kind,
+          children: source.children.map(child => read(child, depth + 1, kind, in_row || kind === "row")),
+        };
+      }
+      case "rule":
+        fields(source, ["kind"]);
+        // A rule joins the card's frame on both sides.
+        if (!card || parent !== "column" || in_row) throw Error("InvalidElement");
+        return { kind: "rule" };
+      case "gap":
+        fields(source, ["kind"]);
+        if (!card || parent !== "row") throw Error("InvalidElement");
+        return { kind: "gap" };
       default:
         throw Error("InvalidElement");
     }
   };
-  return read(value, 0);
+  return read(value, 0, null, false);
 }
 export function actions(node: Element | undefined): string[] {
   if (!node) return [];
@@ -271,6 +316,8 @@ export function actions(node: Element | undefined): string[] {
     case "button":
       return [node.action];
     case "text":
+    case "rule":
+    case "gap":
       return [];
     default:
       return node.children.flatMap(actions);
@@ -281,17 +328,56 @@ export function mapActions(node: Element, map: (action: string) => string, slot?
     case "button":
       return { ...node, action: map(node.action), ...(slot ? { slot: slot(node.slot ?? node.action) } : {}) };
     case "text":
+    case "rule":
+    case "gap":
       return node;
     default:
       return { ...node, children: node.children.map(child => mapActions(child, map, slot)) };
   }
+}
+export function viewActions(view: View): string[] {
+  if (view.kind === "title")
+    return [...(view.action === undefined ? [] : [view.action]), ...actions(view.card?.content)];
+  return actions(view.content);
+}
+export function mapViewActions(view: View, map: (action: string) => string, slot?: (slot: string) => string): View {
+  if (view.kind === "title") {
+    if (view.card) return { ...view, card: { ...view.card, content: mapActions(view.card.content, map, slot) } };
+    if (view.action === undefined) return view;
+    return { ...view, action: map(view.action), ...(slot ? { slot: slot(view.slot ?? view.action) } : {}) };
+  }
+  return view.content ? { ...view, content: mapActions(view.content, map, slot) } : view;
+}
+/** Cells a title takes; a brand icon takes two. */
+export function titleWidth(spans: Span[], cells: (text: string) => number): number {
+  return spans.reduce((n, span) => n + (span.icon ? 2 : cells(span.text)), 0);
+}
+function card(value: unknown, local: boolean): Card {
+  const source = object(value);
+  fields(source, ["title", "note", "open", "content"]);
+  if (source.title === undefined || source.content === undefined) throw Error("InvalidCard");
+  const title = spans(source.title),
+    open = source.open;
+  if (title.every(span => !span.icon && !span.text.trim())) throw Error("InvalidCard");
+  if (
+    open !== undefined &&
+    (typeof open !== "string" || !open || [...open].length > max_open || /[\x00-\x1f\x7f-\x9f]/.test(open))
+  )
+    throw Error("InvalidCard");
+  return {
+    title,
+    ...(source.note === undefined ? {} : { note: spans(source.note) }),
+    ...(open === undefined ? {} : { open }),
+    content: element(source.content, local, true),
+  };
 }
 export function agentId(value: unknown): string {
   const id = string(value, 80);
   if (!agentOrder.parse(id)) throw Error("InvalidAgent");
   return id;
 }
-export function view(value: unknown, local = false): View {
+/** `measure` checks a title's width; the daemon and the code-trick runner pass it, viewers don't. */
+export function view(value: unknown, local = false, measure?: (text: string) => number): View {
   const source = object(value);
   switch (source.kind) {
     case "decorate":
@@ -320,11 +406,38 @@ export function view(value: unknown, local = false): View {
         ...(source.content === undefined ? {} : { content: element(source.content, local) }),
       };
     }
+    case "title": {
+      if (["content", "lines", "children", "anchor"].some(name => source[name] !== undefined))
+        throw Error("InvalidTitle");
+      fields(source, ["kind", "spans", "color", "action", "slot", "card", ...(local ? [] : ["trick"])]);
+      if (source.card !== undefined && source.action !== undefined) throw Error("AmbiguousDrawing");
+      const parts = spans(source.spans);
+      if (!parts.length || parts.every(span => !span.icon && span.text === "")) throw Error("InvalidTitle");
+      if (source.slot !== undefined && source.action === undefined) throw Error("InvalidTitle");
+      if (measure) {
+        const width = titleWidth(parts, measure);
+        if (width === 0) throw Error("InvalidTitle");
+        if (width > max_title_width) throw Error("TitleTooWide");
+      }
+      const tint = color(source.color);
+      return {
+        kind: "title",
+        spans: parts,
+        ...(tint === undefined ? {} : { color: tint }),
+        ...(source.action === undefined ? {} : { action: local ? key(source.action) : reference(source.action) }),
+        ...(source.slot === undefined ? {} : { slot: reference(string(source.slot, local ? 120 : 160)) }),
+        ...(source.card === undefined ? {} : { card: card(source.card, local) }),
+        ...(source.trick === undefined ? {} : { trick: key(source.trick) }),
+      };
+    }
     default:
       throw Error("InvalidView");
   }
 }
-export function command(value: unknown): { id: string | number | null; command: Command } {
+export function command(
+  value: unknown,
+  measure?: (text: string) => number,
+): { id: string | number | null; command: Command } {
   const source = object(value),
     id = source.id ?? null;
   if (
@@ -365,7 +478,7 @@ export function command(value: unknown): { id: string | number | null; command: 
         },
       };
     case "ui.set":
-      return { id, command: { op: source.op, key: key(source.key), view: view(source.view, true) } };
+      return { id, command: { op: source.op, key: key(source.key), view: view(source.view, true, measure) } };
     case "ui.remove":
     case "kv.get":
     case "kv.delete":

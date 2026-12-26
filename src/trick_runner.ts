@@ -6,15 +6,46 @@ import * as style from "./trick_style";
 import * as markup from "./trick_markup";
 import * as elements from "./trick_elements";
 import * as trickPalette from "./trick_palette";
-import type { Sent } from "./agent_message";
 
-export interface Drawing {
+/** Cells as the daemon counts them, one codepoint at a time as Ghostty does
+ * rather than by grapheme: the runner has no native layer to ask. */
+export function cells(text: string): number {
+  let width = 0;
+  for (const c of text) width += cell(c);
+  return width;
+}
+function cell(c: string): number {
+  if (/\p{Regional_Indicator}/u.test(c)) return 2;
+  if (/[\p{Mn}\p{Me}]/u.test(c)) return 0;
+  if (/\p{Mc}/u.test(c)) return 1;
+  return Bun.stringWidth(c);
+}
+export interface OverlayDrawing {
   kind: "overlay";
   anchor?: tricks.Overlay["anchor"];
   text?: string;
   content?: elements.Content;
   color?: tricks.Color;
 }
+/** What a title item opens. `title` and `note` are one line of inline Markdown each. */
+export interface CardDrawing {
+  title: string;
+  note?: string;
+  /** The question it asks: each new one opens the card by itself, without focus. */
+  open?: string;
+  content: elements.Content;
+}
+/** A title-row item: `text` (inline Markdown) or `spans`, at most four cells.
+ * It has a `card` or a `press`, not both. */
+export interface TitleDrawing {
+  kind: "title";
+  text?: string;
+  spans?: tricks.Span[];
+  color?: tricks.Color;
+  press?: () => unknown;
+  card?: CardDrawing;
+}
+export type Drawing = OverlayDrawing | TitleDrawing;
 export type Ui = typeof elements.ui & {
   color(value: tricks.Color): void;
   marker(value: tricks.Color): void;
@@ -35,7 +66,7 @@ export interface Corgi {
   clear(key: string): void;
   refresh(): void;
   focus(agent: tricks.Agent | string): Promise<void>;
-  message(agent: tricks.Agent | string, text: string): Promise<Sent>;
+  message(agent: tricks.Agent | string, text: string): Promise<tricks.Sent>;
   send(agent: tricks.Agent | string, text: string, options?: { enter?: boolean }): Promise<void>;
   get<T>(key: string, fallback: T): Promise<T>;
   set(key: string, value: unknown): Promise<void>;
@@ -108,7 +139,7 @@ export class Runner {
   /** Queued metadata that hasn't run yet: each agent's change, and a snapshot. */
   private changes = new Map<string, Extract<tricks.Event, { event: "agent.changed" }>>();
   private snapshot: Extract<tricks.Event, { event: "snapshot" }> | null = null;
-  private patches = new Map<string, { agent?: string; json: string; actions: string[] }>();
+  private patches = new Map<string, { kind: tricks.View["kind"]; agent?: string; json: string; actions: string[] }>();
   private callbacks = new Map<string, elements.Press>();
   private agents = new Map<string, tricks.Agent>();
   private interaction = new AsyncLocalStorage<{ viewer: number; active: boolean }>();
@@ -157,6 +188,10 @@ export class Runner {
       ui: elements.ui,
       escape: markup.escape,
       draw: (name, view) => {
+        if (view.kind === "title") {
+          this.title(key(name), view);
+          return;
+        }
         if (view.content !== undefined) {
           if (view.text !== undefined) throw Error("AmbiguousDrawing");
           const encoded = elements.encode(view.content, tricks.color(view.color));
@@ -200,7 +235,7 @@ export class Runner {
       message: async (agent, text) =>
         (await this.wait(
           tricks.command({ op: "agent.message", agent: typeof agent === "string" ? agent : agent.id, text }).command,
-        )) as Sent,
+        )) as tricks.Sent,
       send: async (agent, text, options = {}) => {
         await this.wait(
           tricks.command({
@@ -220,6 +255,51 @@ export class Runner {
       },
     };
   }
+  private title(key: string, drawing: TitleDrawing) {
+    // A layout is the overlay's: a title is one line.
+    const fields = drawing as unknown as Record<string, unknown>;
+    if (["content", "lines", "children", "anchor"].some(name => fields[name] !== undefined))
+      throw Error("InvalidTitle");
+    if (drawing.text !== undefined && drawing.spans !== undefined) throw Error("AmbiguousDrawing");
+    if (drawing.text === undefined && drawing.spans === undefined) throw Error("InvalidTitle");
+    if (drawing.text !== undefined && typeof drawing.text !== "string") throw Error("InvalidString");
+    if (drawing.text?.includes("\n")) throw Error("InvalidTitle");
+    const press = drawing.press;
+    if (press !== undefined && typeof press !== "function") throw Error("ExpectedHandler");
+    if (press && drawing.card !== undefined) throw Error("AmbiguousDrawing");
+    const card = drawing.card === undefined ? null : this.card(drawing.card);
+    // The daemon measures again with Ghostty's widths and has the last word.
+    const view = tricks.view(
+      {
+        kind: "title",
+        spans: drawing.text !== undefined ? markup.parse(drawing.text) : drawing.spans,
+        color: drawing.color,
+        ...(press ? { action: "0" } : {}),
+        ...(card ? { card: card.view } : {}),
+      },
+      true,
+      cells,
+    );
+    if ([...this.patches].some(([other, patch]) => other !== key && patch.kind === "title")) throw Error("TitleExists");
+    this.save(key, view, card?.callbacks ?? (press ? [press as elements.Press] : []));
+  }
+  private card(drawing: CardDrawing) {
+    const { title, note, open, content, ...rest } = tricks.object(drawing) as unknown as CardDrawing;
+    if (Object.keys(rest).length) throw Error("UnknownField");
+    for (const line of [title, note ?? ""])
+      if (typeof line !== "string" || line.includes("\n")) throw Error("InvalidCard");
+    if (typeof content !== "string" && (typeof content !== "object" || !content)) throw Error("InvalidCard");
+    const encoded = elements.encode(content, undefined, true);
+    return {
+      callbacks: encoded.callbacks,
+      view: {
+        title: markup.parse(title),
+        ...(note === undefined ? {} : { note: markup.parse(note) }),
+        ...(open === undefined ? {} : { open }),
+        content: encoded.content,
+      },
+    };
+  }
   private remove(key: string) {
     const old = this.patches.get(key);
     for (const action of old?.actions ?? []) this.callbacks.delete(action);
@@ -235,20 +315,15 @@ export class Runner {
     }
     if (!old && this.patches.size >= tricks.max_views) throw Error("TooManyViews");
     const actions = callbacks.map(() => String(++this.next));
-    const drawing = view.content
-      ? {
-          ...view,
-          content: tricks.mapActions(
-            view.content,
-            action => actions[Number(action)],
-            slot => `${key}.${slot}`,
-          ),
-        }
-      : view;
+    const drawing = tricks.mapViewActions(
+      view,
+      action => actions[Number(action)],
+      slot => `${key}.${slot}`,
+    );
     this.write({ op: "ui.set", key, view: drawing });
     for (const action of old?.actions ?? []) this.callbacks.delete(action);
     actions.forEach((action, index) => this.callbacks.set(action, callbacks[index]));
-    this.patches.set(key, { agent, json, actions });
+    this.patches.set(key, { kind: view.kind, agent, json, actions });
   }
   private write(value: object) {
     if (this.stopped) throw Error("TrickStopped");

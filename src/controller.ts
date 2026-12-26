@@ -9,6 +9,8 @@ import * as workspaceActivity from "./workspace_activity";
 import { homedir, hostname } from "node:os";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute } from "node:path";
+import type * as trickCard from "./trick_card";
+import * as trickCardState from "./trick_card_state";
 import * as trickUi from "./trick_ui";
 import * as tricks from "./tricks";
 import * as trickConfig from "./trick_config";
@@ -456,6 +458,10 @@ export class Controller {
   input_state = new InputState();
   trick_controls: trickUi.Controls = { hits: [], focus: null };
   private trick_pressed = false;
+  /** The cards of tricks' title items. */
+  readonly title_cards = new trickCardState.State();
+  /** Set while the machine viewer has a menu of its own open. */
+  title_cards_blocked = false;
   effects: Effect[] = [];
   executable = "";
   width = 100;
@@ -889,6 +895,15 @@ export class Controller {
     // Pane IDs and folders name this machine's now: read ahead afresh.
     this.summary_turns.clear();
     this.summary_wanted = "";
+  }
+  /** The title items of the first machine this viewer attached to, whichever
+   * is shown; none while its connection is down, and none pressable before
+   * its daemon knows this viewer to press as. */
+  titleTricks(): tricks.Title[] {
+    const home = this.machines[0];
+    if (!home?.tricks_current || !home.presence().online) return [];
+    const titles = home.runtime.tricks.filter((view): view is tricks.Title => view.kind === "title");
+    return home.viewer_id ? titles : titles.map(({ action: _action, slot: _slot, ...item }) => item);
   }
   /** Takes `machine` among those this viewer shows: its tasks' failures and
    * replies come here. */
@@ -1918,6 +1933,7 @@ export class Controller {
     view.corgi_badge = this.host.corgi_badge;
     // A compact row's name starts past its agent's mark only where marks show.
     view.supports_kitty_graphics = this.host.supports_kitty_graphics;
+    view.title_items = this.titleTricks();
     return view;
   }
   private agentSelectionBinding(target: viewerRef.Agent): protocol.AgentIdentity | null {
@@ -3201,6 +3217,7 @@ export class Controller {
       this.continueWorkspaceDrag(x, y, button, release);
       return true;
     }
+    if (this.title_cards.card?.rect.contains(x, y) && !this.hoverCardAt(x, y)) return false;
     const side = this.sidebarView([]),
       ids = this.workspaceIds();
     // A rename field open takes its own clicks.
@@ -4059,6 +4076,10 @@ export class Controller {
     return view;
   }
   private hasMenu(): boolean {
+    return this.prefix || this.resize_mode || this.popupOpen();
+  }
+  /** `hasMenu`, apart from the prefix and the keys it leaves waiting. */
+  private popupOpen(): boolean {
     return (
       this.startup_card !== null ||
       this.archive_dialog !== null ||
@@ -4067,8 +4088,6 @@ export class Controller {
       this.git_card.pinned ||
       this.moonlander !== null ||
       this.onboarding !== null ||
-      this.prefix ||
-      this.resize_mode ||
       this.tab_menu !== null ||
       this.port_menu !== null ||
       this.agent_picker !== null ||
@@ -5173,7 +5192,10 @@ export class Controller {
   async perform(act: Action): Promise<void> {
     this.message = "";
     if (this.stillOpening(act)) return;
-    if (!["tricks", "trick-next", "trick-prev", "trick-press"].includes(act.name)) this.trick_controls.focus = null;
+    if (!["tricks", "trick-next", "trick-prev", "trick-press"].includes(act.name)) {
+      this.trick_controls.focus = null;
+      this.title_cards.release();
+    }
     switch (act.name) {
       case "dock":
         return this.commitDock();
@@ -5239,6 +5261,13 @@ export class Controller {
       case "trick-prev": {
         if (act.name === "tricks") this.closeMenu();
         this.frame();
+        // A card that shows takes the keys itself.
+        if (act.name === "tricks" && this.title_cards.hold(null, milliTimestamp())) {
+          this.trick_controls.focus = null;
+          this.link_tooltip.cancel();
+          this.dirty = true;
+          break;
+        }
         const controls = this.trick_controls,
           hits = controls.hits;
         if (!hits.length) {
@@ -5256,18 +5285,18 @@ export class Controller {
       }
       case "trick-press": {
         this.frame();
-        const action =
-          typeof act.value === "string" && act.value
-            ? act.value
-            : this.trick_controls.hits.find(hit => hit.slot === this.trick_controls.focus)?.action;
+        const focused = this.trick_controls.hits.find(hit => hit.slot === this.trick_controls.focus);
+        if (!act.value && focused?.card) {
+          if (this.title_cards.hold(focused.card, milliTimestamp(), true)) this.trick_controls.focus = null;
+          this.dirty = true;
+          break;
+        }
+        const action = typeof act.value === "string" && act.value ? act.value : focused?.action;
         if (!action || !this.trick_controls.hits.some(hit => hit.action === action)) break;
         const owner = this.machines.find(machine =>
-          machine.runtime.tricks.some(view => tricks.actions(view.content).includes(action)),
+          machine.runtime.tricks.some(view => tricks.viewActions(view).includes(action)),
         );
-        if (!owner || !owner.viewer_id) break;
-        // The viewer stays put; a callback's corgi.focus switches machines.
-        await call(owner.connection, "tricks.press", { action, viewer: owner.viewer_id });
-        this.dirty = true;
+        if (owner) await this.pressTrick(owner, action);
         break;
       }
       case "trick-close":
@@ -6184,10 +6213,17 @@ export class Controller {
   private queueEffect(effect: Effect): void {
     this.effects.push(effect);
   }
+  /** The viewer stays put; a callback's corgi.focus switches machines. */
+  private async pressTrick(owner: Machine, action: string): Promise<void> {
+    if (!owner.viewer_id) return;
+    await call(owner.connection, "tricks.press", { action, viewer: owner.viewer_id });
+    this.dirty = true;
+  }
   /** Selects the agent a trick names by its ID on `machine`'s daemon. */
   focusAgent(id: string, machine = this.machine): void {
     const [kind, number] = tricks.agentId(id).split(":");
     this.closeMenu();
+    this.title_cards.release();
     this.selectAgent(
       kind === "pane" ? viewerRef.pane(machine.id, Number(number)) : viewerRef.headless(machine.id, Number(number)),
     );
@@ -8996,6 +9032,10 @@ export class Controller {
       return;
     }
     this.endSigninExit();
+    if (this.cardHasKeys()) {
+      if (!literal && (await this.prefixKey(event))) return;
+      return this.titleCardKey(titleKey(Uint8Array.of(byte), event));
+    }
     if (this.trick_controls.focus !== null) {
       this.frame();
       if (this.trick_controls.focus !== null) {
@@ -9504,6 +9544,19 @@ export class Controller {
       if (byte === 22 && p.agent.provider !== null) this.imageHint("ctrl");
     } else if (!this.current().id && (byte === 13 || byte === 32)) await this.perform({ name: "new-workspace" });
   }
+  /** Whether typing goes to a title item's card; the key after the prefix is Corgi's. */
+  private cardHasKeys(): boolean {
+    if (!this.title_cards.held || this.prefix) return false;
+    // It may have gone since the last frame.
+    this.titleCard(this.renderedSidebarView());
+    return this.title_cards.held;
+  }
+  /** A key for the held card. Others go nowhere: it has the keyboard. */
+  private async titleCardKey(key: trickCardState.Key | null): Promise<void> {
+    const action = key && this.title_cards.key(key, milliTimestamp());
+    this.dirty = true;
+    if (action) await this.pressTrick(this.machines[0], action);
+  }
   /** Alt+Enter and Alt's edits from a legacy terminal, which the prompt reads
    * as sequences where other menus take a lone Esc. */
   private promptAlt(rest: number[]): boolean {
@@ -9511,7 +9564,7 @@ export class Controller {
   }
   /** The keyboard's owner when a paste begins, in `key`'s order. */
   private pasteTarget(): Paste {
-    if (this.trick_controls.focus !== null) return "discard";
+    if (this.trick_controls.focus !== null || this.cardHasKeys()) return "discard";
     if (this.archive_dialog) return "discard";
     if (this.signin) return "signin";
     if (this.prompt.open) return "prompt";
@@ -10065,6 +10118,15 @@ export class Controller {
         used += decoded.length;
         continue;
       }
+      if (this.cardHasKeys()) {
+        await this.key(byte);
+        used += 1;
+        continue;
+      }
+      if (!this.prefix && this.title_cards.trails(titleKey(Uint8Array.of(byte), null), milliTimestamp())) {
+        used += 1;
+        continue;
+      }
       const card_action = this.linkCardKey({ codepoint: byte, mods: {} });
       if (card_action) {
         await this.perform(card_action);
@@ -10124,6 +10186,14 @@ export class Controller {
       return;
     }
     if (input.kind === "text") return this.textInput(Array.from(input.bytes), current);
+    // Ahead of Corgi's other cards; its shortcuts still work.
+    const card_key = this.cardHasKeys() && input.kind !== "mouse";
+    if (card_key) {
+      const key = titleKey(input.bytes, input.kind === "key" ? input.key : null);
+      if (key) return this.titleCardKey(key);
+    } else if (input.kind === "key" && !this.prefix) {
+      if (this.title_cards.trails(titleKey(input.bytes, input.key), milliTimestamp())) return;
+    }
     if (input.bytes.length === 1 && input.bytes[0] === 27) {
       const close = this.linkCardKey({ codepoint: 27, mods: {} });
       if (close) return this.perform(close);
@@ -10151,7 +10221,7 @@ export class Controller {
       return;
     }
     let seq = Array.from(input.bytes);
-    if (this.paste_card !== null) {
+    if (this.paste_card !== null && !card_key) {
       const effect = this.cardInput(latin1(seq));
       if (effect === "close") this.closePasteCard();
       else if (effect === "dismiss") {
@@ -10161,9 +10231,9 @@ export class Controller {
         return;
       }
     }
-    const card_action = input.kind === "key" ? this.linkCardKey(input.key) : null;
+    const card_action = input.kind === "key" && !card_key ? this.linkCardKey(input.key) : null;
     if (card_action) return this.perform(card_action);
-    if (input.kind !== "mouse") {
+    if (input.kind !== "mouse" && !card_key) {
       this.endSigninExit();
       this.pinWorktreeInput(latin1(seq));
       const opened = this.pinResourceInput(latin1(seq)) || this.pinGitInput(latin1(seq));
@@ -10242,6 +10312,7 @@ export class Controller {
       // Kitty Ctrl-B/Ctrl-T are otherwise invisible to the byte handlers.
       const owned =
         this.trick_controls.focus !== null ||
+        this.cardHasKeys() ||
         this.hasMenu() ||
         this.editingName() ||
         this.copy_mode ||
@@ -10296,10 +10367,13 @@ export class Controller {
       if (this.agent_drag) this.agent_drag.cancelled = true;
       this.cancelWorkspaceDrag();
       this.pointer = null;
+      this.title_cards.leave();
       this.dirty = true;
     } else if (input.kind === "mouse") await this.mouse(input.mouse, steps);
     else if (cl.tab_drag) {
       this.cancelDock();
+    } else if (this.cardHasKeys()) {
+      this.dirty = true;
     } else if (this.trick_controls.focus !== null) {
       this.frame();
       if (parsed_key === "up" || parsed_key === "shift_tab" || parsed_key === "left")
@@ -10573,6 +10647,75 @@ export class Controller {
   private cancelDividers(): void {
     if (this.input_state.divider) this.input_state.divider.cancelled = true;
   }
+  /** Whether one of Corgi's own hover cards is at `x`, `y`: they lie above a card that isn't held. */
+  private hoverCardAt(x: number, y: number): boolean {
+    const card = this.linkCard(),
+      git = this.gitWorkspace(),
+      rects = [
+        card && this.linkCardRect(card),
+        this.fileCard()?.rect,
+        this.resourceRect(),
+        this.worktreeRect(),
+        git && this.gitRect(git),
+      ];
+    return !this.title_cards.held && rects.some(rect => rect?.contains(x, y));
+  }
+  /** The pointer, unless a title item's card is what it's on. */
+  private pointerBelowCard(): { x: number; y: number } | null {
+    const at = this.pointer;
+    return at && this.title_cards.card?.rect.contains(at.x, at.y) && !this.hoverCardAt(at.x, at.y) ? null : at;
+  }
+  /** Ahead of the machine viewer's own use of the mouse: hover follows the
+   * pointer, and a press outside a held card closes it before it goes on.
+   * True where a card covers the sidebar. */
+  titleCardPointer({ button, x, y, release }: Mouse): boolean {
+    const cards = this.title_cards,
+      now = milliTimestamp(),
+      inside = cards.card?.rect.contains(x, y) ?? false;
+    if (!release && button === 35) cards.move(x, y, now);
+    if (!release && isButton(button) && cards.held && !inside && !cards.symbolAt(x, y)) {
+      if (button === 0) cards.click(x, y, now);
+      else cards.release();
+      this.dirty = true;
+    }
+    return inside && !this.hoverCardAt(x, y);
+  }
+  /** Whether a title item's card took the pointer. A drag begun elsewhere passes over it. */
+  private async titleCardMouse(
+    button: number,
+    x: number,
+    y: number,
+    release: boolean,
+    steps: number,
+  ): Promise<boolean> {
+    if (release || (button & 32 && button !== 35)) return false;
+    if (!this.titleTricks().some(item => item.card)) return false;
+    if (isButton(button)) this.frame();
+    if (this.hoverCardAt(x, y)) return false;
+    const cards = this.title_cards,
+      now = milliTimestamp(),
+      inside = cards.card?.rect.contains(x, y) ?? false;
+    if (button === 35) cards.move(x, y, now);
+    else if (button === 64 || button === 65) cards.wheel(x, y, (button === 64 ? -3 : 3) * steps);
+    else if (button === 0) {
+      const click = cards.click(x, y, now);
+      if (click === null) return false;
+      this.dirty = true;
+      // A held card closes, and the click goes on to what it was on.
+      if (click.kind === "outside") return false;
+      this.trick_pressed = true;
+      this.trick_controls.focus = null;
+      this.pointer = { x, y };
+      this.link_tooltip.cancel();
+      if (click.kind === "press") await this.pressTrick(this.machines[0], click.action);
+      return true;
+    } else if (inside) this.trick_pressed = isButton(button);
+    if (!inside) return false;
+    this.pointer = { x, y };
+    this.link_tooltip.cancel();
+    this.dirty = true;
+    return true;
+  }
   private async mouse({ button, x, y, release }: Mouse, steps = 1): Promise<void> {
     const cl = this.input_state;
     if (cl.tab_drag) {
@@ -10677,6 +10820,7 @@ export class Controller {
       }
       return;
     }
+    if (await this.titleCardMouse(button, x, y, release, steps)) return;
     if (!release && button === 0 && this.machines.some(machine => machine.runtime.tricks.length)) {
       this.frame();
       const hit = this.trick_controls.hits.findLast(hit => hit.rect.contains(x, y));
@@ -12892,6 +13036,7 @@ export class Controller {
     return (
       this.signin_exit === null &&
       !this.hasMenu() &&
+      !this.title_cards.held &&
       this.menu() === null &&
       !this.editingName() &&
       !this.copy_mode &&
@@ -13377,9 +13522,13 @@ export class Controller {
     const file = this.hoveredFile(link);
     return file !== null && !this.isCardFile(file) && filePeek.geometry(this.width, this.height, link) !== null;
   }
-  private linkTooltipReady(entries: Entry[], rows: WorkspaceEntry[], side: sidebar.View): boolean {
+  private linkTooltipReady(
+    entries: Entry[],
+    rows: WorkspaceEntry[],
+    side: sidebar.View,
+    pointer: { x: number; y: number } | null,
+  ): boolean {
     let target: linkTooltip.Target | null = null;
-    const pointer = this.pointer;
     if (pointer && this.linkHoverIdle() && !this.ui_mouse_down) {
       if (trickUi.containsPopover(this.trick_controls, pointer.x, pointer.y)) return true;
       if (this.linkHoverContains(pointer.x, pointer.y) && !this.upgradesToPeek(side)) return true;
@@ -13489,11 +13638,30 @@ export class Controller {
     if (!retained?.panes.length) return frame;
     return retained.finish(frame);
   }
+  /** The title item's card this frame shows, below Corgi's own menus and dialogs. */
+  private titleCard(side: sidebar.View): trickCard.Card | null {
+    const blocked =
+      this.title_cards_blocked ||
+      this.popupOpen() ||
+      this.signin_exit !== null ||
+      this.menu() !== null ||
+      this.editingName() ||
+      this.copy_mode ||
+      this.workspace_drag !== null ||
+      this.input_state.tab_drag !== null;
+    const now = milliTimestamp(),
+      window = { area: this.area(), cols: this.width, rows: this.height, blocked },
+      card = this.title_cards.update(side.titleCards(), window, now),
+      due = this.title_cards.due();
+    if (due < Infinity) this.next_frame = Math.min(this.next_frame, Date.now() + Math.max(1, due - now));
+    return card;
+  }
   private renderFrame(retained?: composition.Frame): string {
     palette.use(
       this.onboarding ? this.onboarding.theme : (this.corgi_setup?.previewTheme(this.prefs) ?? this.prefs.theme),
       this.terminal_colors,
     );
+    if (this.moonlander || this.onboarding || (this.prefix && this.help_visible)) this.title_cards.suspend();
     if (this.moonlander) {
       const frame = this.moonlander.frame(this.width, this.height, this.cell_pixels, this.supports_kitty_graphics);
       for (const write of this.moonlander.takeWrites()) this.queueEffect({ write_terminal: write });
@@ -13521,20 +13689,18 @@ export class Controller {
         : this.sidebarEntries();
     const rows = this.workspaceRows();
     const side = this.sidebarView(entries, rows);
+    const title_card = this.titleCard(side),
+      pointer = this.pointerBelowCard();
     this.readAhead(entries, side);
     this.revealTab();
     if (this.name_dialog instanceof newWorkspace.Dialog) this.name_dialog.catchUp();
-    if (
-      this.pointer &&
-      side.contains(this.pointer.x, this.pointer.y) &&
-      !this.worktreeHoverContains(this.pointer.x, this.pointer.y, side)
-    ) {
-      const hit = sidebar.gitActionWorkspace(side, rows, this.git_hover, this.pointer.x, this.pointer.y);
+    if (pointer && side.contains(pointer.x, pointer.y) && !this.worktreeHoverContains(pointer.x, pointer.y, side)) {
+      const hit = sidebar.gitActionWorkspace(side, rows, this.git_hover, pointer.x, pointer.y);
       this.git_hover = hit ? hit.id : null;
     } else this.git_hover = null;
-    this.grip_hover = this.pointer
+    this.grip_hover = pointer
       ? docking
-          .hovered(docking.grips(this.layoutView(), this.area()), this.pointer.x, this.pointer.y, this.grip_hover)
+          .hovered(docking.grips(this.layoutView(), this.area()), pointer.x, pointer.y, this.grip_hover)
           .map(g => g.pane)
       : [];
     if (this.agent_drag) this.agent_drag.valid(side, this.current().id);
@@ -13546,7 +13712,7 @@ export class Controller {
         covered = this.name_dialog !== null || (this.hasMenu() && this.sidebar_focus === null);
       if (covered || side.fieldRect(open.target, rows) === null) this.closeInlineRename();
     }
-    const tooltip_ready = this.linkTooltipReady(entries, rows, side);
+    const tooltip_ready = this.linkTooltipReady(entries, rows, side, pointer);
     const link_card = tooltip_ready ? this.linkCard() : null;
     const file_card = tooltip_ready ? this.fileCard() : null;
     // The prompt's pasted image under the pointer shares the link card's picture.
@@ -13597,6 +13763,7 @@ export class Controller {
       this.height,
       render.ui({
         tricks: this.runtime.tricks,
+        title_tricks: this.titleTricks(),
         agent_tricks: target => this.rowOf(target)?.machine.runtime.tricks ?? [],
         workspace_id: this.current().id,
         trick_controls: this.trick_controls,
@@ -13638,6 +13805,7 @@ export class Controller {
         resource_hover: this.link_tooltip.target?.resource ?? null,
         resource_card: (tooltip_ready || this.resource_card.pinned) && detail !== null ? this.resource_card : null,
         connection_card: this.connection_card,
+        title_card,
         link_forwards: this.machine.link_forwards ? this.machine.forwards : null,
         sync_notice: this.sync_notice,
         pane_opening: this.openingFocus() !== null,
@@ -14132,4 +14300,37 @@ function contextView(value: any): sidebar.Entry["context"] {
   view.compacts_at = BigInt(value.compacts_at ?? 0);
   view.at = Number(value.at ?? 0);
   return view;
+}
+
+/** What a key means to a title item's card. */
+function titleKey(bytes: Uint8Array, key: keyboard.Key | null): trickCardState.Key | null {
+  const seq = latin1(Array.from(bytes)),
+    named = keys.parse(seq);
+  switch (named) {
+    case "up":
+    case "down":
+    case "left":
+    case "right":
+      return named;
+    case "shift_tab":
+      return "backtab";
+  }
+  const { ctrl, alt, super: command, shift } = key?.mods ?? {};
+  if (ctrl || alt || command) return null;
+  const code = key?.codepoint ?? (seq.length === 1 ? seq.charCodeAt(0) : 0);
+  if (code === 9) return shift ? "backtab" : "tab";
+  if (shift) return null;
+  switch (code) {
+    case 27:
+      return "esc";
+    case 13:
+    case 32:
+      return "press";
+    case 106:
+      return "down";
+    case 107:
+      return "up";
+    default:
+      return null;
+  }
 }

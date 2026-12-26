@@ -11,7 +11,7 @@ import * as palette from "./palette";
 import * as cli from "./cli";
 import * as viewerRef from "./viewer_ref";
 import { Rect } from "./layout";
-import { Writer } from "./text";
+import { Writer, displayWidth } from "./text";
 import { Terminal } from "./pane/terminal";
 import { Runtime } from "./runtime";
 import { until } from "./fixtures/until";
@@ -72,9 +72,10 @@ test("stopping a trick doesn't wait on a helper that holds its pipes open", asyn
     pid = join(root, "helper.pid"),
     previous = process.env.CORGI_TRICKS_DIR;
   mkdirSync(join(root, "helper"));
+  // Perl's setsid, since macOS has no setsid(1).
   writeFileSync(
     join(root, "helper", "trick.toml"),
-    `version = 1\nid = "helper"\ncommand = ["sh", "-c", "setsid sh -c 'echo $$ > ${pid}; exec sleep 30' & exec sleep 30"]\n`,
+    `version = 1\nid = "helper"\ncommand = ["sh", "-c", "perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'echo $$ > ${pid}; exec sleep 30' & exec sleep 30"]\n`,
   );
   process.env.CORGI_TRICKS_DIR = root;
   const host = new trickHost.Host(
@@ -215,4 +216,145 @@ test("tricks CLI lists and reloads without a pane target", async () => {
   expect(await cli.parse(["tricks", "list", "--json"])).toMatchObject({ action: "tricks.list", json: true });
   expect(await cli.parse(["tricks", "reload"])).toMatchObject({ action: "tricks.reload" });
   await expect(cli.parse(["tricks", "remove"])).rejects.toThrow("Usage");
+});
+
+test("a title view is one short line with an optional press", () => {
+  const raw = { kind: "title", spans: [{ text: "♫", bold: true }], color: "accent", action: "toggle-1", slot: "pad" };
+  expect(tricks.view(raw, true, displayWidth)).toEqual({
+    kind: "title",
+    spans: [{ text: "♫", bold: true }],
+    color: "accent",
+    action: "toggle-1",
+    slot: "pad",
+  });
+  expect(tricks.view({ kind: "title", spans: [{ text: "●" }] })).toEqual({ kind: "title", spans: [{ text: "●" }] });
+  const title = (extra: object) => () =>
+    tricks.view({ kind: "title", spans: [{ text: "x" }], ...extra }, true, displayWidth);
+  expect(title({ spans: [] })).toThrow("InvalidTitle");
+  expect(title({ spans: [{ text: "" }, { text: "" }] })).toThrow("InvalidTitle");
+  expect(title({ content: { kind: "text", spans: [] } })).toThrow("InvalidTitle");
+  expect(title({ lines: [] })).toThrow("InvalidTitle");
+  expect(title({ slot: "alone" })).toThrow("InvalidTitle");
+  expect(title({ extra: true })).toThrow("UnknownField");
+  expect(title({ spans: [{ text: "a\nb" }] })).toThrow("ControlCharacter");
+  expect(title({ spans: [{ text: "x", icon: "nope" }] })).toThrow("InvalidBrand");
+  expect(title({ action: "../x" })).toThrow("InvalidKey");
+  expect(title({ spans: [{ text: "abcde" }] })).toThrow("TitleTooWide");
+  expect(title({ spans: [{ text: "", icon: "node" }, { text: "abc" }] })).toThrow("TitleTooWide");
+  expect(title({ spans: [{ text: "界界界" }] })).toThrow("TitleTooWide");
+  expect(title({ spans: [{ text: "ab" }, { text: "cd" }] })()).toMatchObject({ kind: "title" });
+  expect(title({ spans: [{ text: "", icon: "node" }, { text: "ab" }] })()).toMatchObject({ kind: "title" });
+  expect(tricks.titleWidth([{ text: "", icon: "node" }, { text: "界" }], displayWidth)).toBe(4);
+  // Viewers don't measure: their sidebar drops what doesn't fit.
+  expect(tricks.view({ kind: "title", spans: [{ text: "abcdefgh" }] })).toMatchObject({ kind: "title" });
+  const set = (spans: object[]) => ({ op: "ui.set", key: "t", view: { kind: "title", spans } });
+  expect(() => tricks.command(set([{ text: "abcde" }]), displayWidth)).toThrow("TitleTooWide");
+  expect(tricks.command(set([{ text: "abcde" }])).command.op).toBe("ui.set");
+  // An older viewer drops only what it can't read.
+  expect(tricks.views([{ kind: "unknown" }, { kind: "title", spans: [{ text: "●" }] }])).toEqual([
+    { kind: "title", spans: [{ text: "●" }] },
+  ]);
+});
+
+test("view actions cover decorations, overlays and titles", () => {
+  const button = (action: string): tricks.Element => ({ kind: "button", spans: [{ text: "go" }], action });
+  const decoration: tricks.View = { kind: "decorate", where: {}, suffix: [], content: button("a") };
+  const overlay: tricks.View = {
+    kind: "overlay",
+    anchor: "top-right",
+    lines: [],
+    content: { kind: "row", children: [button("b"), button("c")] },
+  };
+  const title: tricks.View = { kind: "title", spans: [{ text: "●" }], action: "d" };
+  const plain: tricks.View = { kind: "title", spans: [{ text: "●" }] };
+  expect([decoration, overlay, title, plain].map(tricks.viewActions)).toEqual([["a"], ["b", "c"], ["d"], []]);
+  const mapped = [decoration, overlay, title, plain].map(view =>
+    tricks.mapViewActions(
+      view,
+      action => `x.${action}`,
+      slot => `x.${slot}`,
+    ),
+  );
+  expect(mapped.map(tricks.viewActions)).toEqual([["x.a"], ["x.b", "x.c"], ["x.d"], []]);
+  expect(mapped[2]).toEqual({ kind: "title", spans: [{ text: "●" }], action: "x.d", slot: "x.d" });
+  expect(mapped[3]).toBe(plain);
+  expect(
+    tricks.mapViewActions(
+      { ...title, slot: "s" } as tricks.View,
+      a => a,
+      s => `y.${s}`,
+    ),
+  ).toMatchObject({
+    action: "d",
+    slot: "y.s",
+  });
+  expect(tricks.mapViewActions(title, a => `z.${a}`)).toEqual({ ...title, action: "z.d" });
+});
+
+const cardText = (text: string) => ({ kind: "text", spans: [{ text }] });
+const cardContent = {
+  kind: "column",
+  children: [
+    { kind: "row", children: [cardText("From"), { kind: "gap" }, cardText("x")] },
+    { kind: "rule" },
+    { kind: "button", spans: [{ text: "Refuse" }], action: "2", slot: "refuse" },
+  ],
+};
+const cardTitle = (card: object, extra: object = {}) => ({ kind: "title", spans: [{ text: "⇄" }], card, ...extra });
+
+test("a title item can carry a card", () => {
+  const card = { title: [{ text: "First contact" }], note: [{ text: "1 of 3" }], open: "q1", content: cardContent };
+  expect(tricks.view(cardTitle(card), true, displayWidth)).toEqual(cardTitle(card) as never);
+  const read =
+    (card: object, extra = {}) =>
+    () =>
+      tricks.view(cardTitle(card, extra), true, displayWidth);
+  expect(read({ content: cardContent })).toThrow("InvalidCard");
+  expect(read({ title: [{ text: "" }], content: cardContent })).toThrow("InvalidCard");
+  expect(read({ title: card.title })).toThrow("InvalidCard");
+  for (const open of ["", "x".repeat(81), 7, "a\nb"]) expect(read({ ...card, open })).toThrow("InvalidCard");
+  expect(read({ ...card, open: "界".repeat(80) })).not.toThrow();
+  expect(read({ ...card, extra: 1 })).toThrow("UnknownField");
+  expect(read(card, { action: "1" })).toThrow("AmbiguousDrawing");
+  // Only the daemon says whose item it is.
+  expect(read(card, { trick: "me" })).toThrow("UnknownField");
+  expect(tricks.view(cardTitle(card, { trick: "me" }))).toMatchObject({ trick: "me" });
+});
+
+test("rules belong to a card's columns and gaps to its rows", () => {
+  const rule = { kind: "rule" },
+    gap = { kind: "gap" };
+  const content = (node: object) => () =>
+    tricks.view(cardTitle({ title: [{ text: "t" }], content: node }), true, displayWidth);
+  expect(content({ kind: "column", children: [{ kind: "column", children: [rule] }] })).not.toThrow();
+  expect(content({ kind: "row", children: [rule] })).toThrow("InvalidElement");
+  expect(content({ kind: "row", children: [{ kind: "column", children: [rule] }] })).toThrow("InvalidElement");
+  expect(content({ kind: "column", children: [gap] })).toThrow("InvalidElement");
+  expect(content(gap)).toThrow("InvalidElement");
+  for (const node of [rule, gap])
+    for (const kind of ["row", "column"])
+      expect(() => tricks.view({ kind: "overlay", content: { kind, children: [node] } })).toThrow("InvalidElement");
+});
+
+test("a card may hold 256 elements, other drawings 128", () => {
+  const five = (n: number) => ({
+    kind: "column",
+    children: Array.from({ length: 5 }, () => ({ kind: "column", children: Array(n).fill(cardText("")) })),
+  });
+  const read = (node: object) => () => tricks.view(cardTitle({ title: [{ text: "t" }], content: node }), true);
+  expect(read(five(50))).not.toThrow();
+  expect(read(five(51))).toThrow("DrawingTooLarge");
+  expect(() => tricks.view({ kind: "overlay", content: five(50) })).toThrow("DrawingTooLarge");
+});
+
+test("a card's buttons count among its item's actions", () => {
+  const view = tricks.view(cardTitle({ title: [{ text: "t" }], content: cardContent }), true);
+  expect(tricks.viewActions(view)).toEqual(["2"]);
+  const mapped = tricks.mapViewActions(
+    view,
+    a => `i.${a}`,
+    s => `i.${s}`,
+  );
+  expect(tricks.viewActions(mapped)).toEqual(["i.2"]);
+  expect(JSON.stringify(mapped)).toContain('"slot":"i.refuse"');
 });

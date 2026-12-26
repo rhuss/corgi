@@ -40,11 +40,13 @@ import * as hostImages from "./host_images";
 import { Menu as LauncherMenu } from "./agent_launcher";
 import { Menu as SetupMenu, status as setupStatus } from "./corgi_setup";
 import { Writer } from "./text";
+import { Dialog } from "./name_dialog";
 import { Terminal } from "./pane/terminal";
 import type { Prefix } from "./keymap";
 import * as trickStyle from "./trick_style";
 import * as markup from "./trick_markup";
 import * as tricks from "./tricks";
+import * as trickCard from "./trick_card";
 import * as trickUi from "./trick_ui";
 import * as agentRows from "./agent_rows";
 
@@ -1605,4 +1607,189 @@ test("active download progress draws its mini-UI card, schedules refresh, and yi
   const copy = shown({ copy_mode: true });
   expect(copy).toContain("SCROLL");
   expect(copy).not.toContain("Bullet-Ballet.mp4");
+});
+
+test("the home daemon's title items draw in the sidebar's title row; overlays leave it alone", () => {
+  const view = new View(new Model(), new Selection());
+  const titleLine = (state: Ui) => {
+    const screen = new Terminal(100, 30);
+    try {
+      screen.feed(frame(view, [], 100, 30, state));
+      return screen.text().split("\n")[0];
+    } finally {
+      screen.destroy();
+    }
+  };
+  const plain = titleLine(ui({ sidebar_open: true, message: "", copy_mode: false }));
+  const overlay = tricks.views([{ kind: "overlay", anchor: "top-right", lines: [[{ text: "Card" }]] }]);
+  expect(titleLine(ui({ sidebar_open: true, tricks: overlay, message: "", copy_mode: false }))).toBe(plain);
+  const item = titleLine(
+    ui({
+      sidebar_open: true,
+      title_tricks: tricks.views([{ kind: "title", spans: [{ text: "●" }] }]),
+      message: "",
+      copy_mode: false,
+    }),
+  );
+  const plus = item.indexOf("[ + ]");
+  expect(plus).toBe(plain.indexOf("[ + ]"));
+  expect(item.slice(plus - 3, plus)).toBe(" ● ");
+});
+
+test("a pressable title item is the first trick control, ahead of a pane's button", () => {
+  const model = new Model(),
+    selection = new Selection(),
+    view = new View(model, selection);
+  const id = model.newTab("");
+  selection.reconcile(model);
+  const terminal = {
+    updateRender() {},
+    hyperlinks: () => [],
+    cursor: () => null,
+    cursorStyle: () => "default",
+    rows: () => "",
+  };
+  const pane = {
+    id,
+    label: "",
+    cwd: "/tmp",
+    command: "",
+    brand: null,
+    account: "",
+    agent: agent({ provider: "claude", name: "Brand" }),
+    restoring: "",
+    terminal,
+  } as unknown as Pane;
+  const views = tricks.views([
+    {
+      kind: "decorate",
+      surface: "pane",
+      where: { id: `pane:${id}` },
+      content: { kind: "button", spans: [{ text: "Go" }], action: "pane.go" },
+    },
+  ]);
+  const controls: trickUi.Controls = { hits: [], focus: null };
+  const state = ui({
+    sidebar_open: true,
+    tricks: views,
+    title_tricks: tricks.views([{ kind: "title", spans: [{ text: "●" }], action: "home.dot" }]),
+    trick_controls: controls,
+    message: "",
+    copy_mode: false,
+  });
+  frame(view, [pane], 120, 40, state);
+  expect(controls.hits.map(hit => hit.action)).toEqual(["home.dot", "pane.go"]);
+  expect(controls.hits[0].rect.y).toBe(0);
+});
+
+test("a title card covers overlays, panes and the sidebar, and stays below dialogs", () => {
+  const view = new View(new Model(), new Selection()),
+    card = tricks.view({
+      kind: "title",
+      spans: [{ text: "⇄" }],
+      trick: "ask",
+      card: {
+        title: [{ text: "First contact" }],
+        content: { kind: "button", spans: [{ text: "Refuse" }], action: "home.no", slot: "home.no" },
+      },
+    }) as tricks.Title;
+  const area = new Rect(30, 1, 70, 29),
+    placed = trickCard.place("ask", card.card!, new Rect(20, 0, 1, 1), area, 100, 30)!;
+  const drawn = (extra: Partial<Ui>) => {
+    const screen = new Terminal(100, 30),
+      state = ui({
+        sidebar_open: true,
+        message: "",
+        copy_mode: false,
+        tricks: tricks.views([{ kind: "overlay", anchor: "top-left", lines: [[{ text: "x".repeat(60) }]] }]),
+        title_tricks: [card],
+        title_card: placed,
+        ...extra,
+      });
+    try {
+      const out = frame(view, [], 100, 30, state);
+      screen.feed(out);
+      return { rows: screen.text().split("\n"), out };
+    } finally {
+      screen.destroy();
+    }
+  };
+  const { rows } = drawn({});
+  expect(rows[1].slice(20, 22)).toBe("╭─");
+  expect(rows[2].slice(20)).toStartWith("│ First contact");
+  expect(rows[3].slice(20)).toStartWith("│ [ Refuse ]");
+  expect(rows[2].slice(20 + placed.rect.w)).toContain("xxx");
+  expect(drawn({ dialog: Dialog.init({ rename: 1 }, "Tab") }).rows.join("\n")).not.toContain("First contact");
+  // A worktree card that merely hovers lies above it.
+  expect(drawn({ worktree_card: { workspace: null, pinned: false } as any }).rows[2]).toContain("First contact");
+  // Its button and × are for clicking, the rest of it isn't.
+  const shape = (x: number, y: number) => drawn({ pointer: { x, y } }).out.match(/\x1b\]22;([^\x1b]*)/)![1],
+    { x, y, w } = placed.rect;
+  expect(shape(x + 3, y + 2)).toBe("pointer");
+  expect(shape(x + w - 3, y + 1)).toBe("pointer");
+  expect(shape(x + 3, y + 1)).toBe("default");
+});
+
+test("a card that is held or on top of it hides the pane's cursor", () => {
+  const model = new Model(),
+    selection = new Selection(),
+    view = new View(model, selection),
+    id = model.newTab("");
+  selection.reconcile(model);
+  const terminal = {
+    updateRender() {},
+    hyperlinks: () => [],
+    cursor: () => ({ x: 0, y: 0 }),
+    cursorStyle: () => "default",
+    rows: () => "",
+  };
+  const pane = {
+    id,
+    label: "",
+    cwd: "/tmp",
+    command: "",
+    brand: null,
+    account: "",
+    agent: agent({ provider: "claude", name: "Brand" }),
+    restoring: "",
+    terminal,
+  } as unknown as Pane;
+  const content: tricks.Card = { title: [{ text: "Ask" }], content: { kind: "text", spans: [{ text: "?" }] } };
+  const at = (rect: Rect, held: boolean) => {
+    const placed = trickCard.place("ask", content, null, new Rect(30, 1, 70, 29), 100, 30)!;
+    const state = ui({ sidebar_open: true, message: "", copy_mode: false, title_card: { ...placed, rect, held } });
+    return frame(view, [pane], 100, 30, state).lastIndexOf("\x1b[?25h") > 0;
+  };
+  expect(at(new Rect(60, 20, 10, 4), false)).toBe(true);
+  expect(at(new Rect(60, 20, 10, 4), true)).toBe(false);
+  expect(at(new Rect(0, 0, 60, 10), false)).toBe(false);
+});
+
+test("title items stay drawn but take no input over a dimmed sidebar or under a dialog", () => {
+  const view = new View(new Model(), new Selection());
+  const title = tricks.views([{ kind: "title", spans: [{ text: "●" }], action: "home.dot" }]);
+  const drawn = (extra: Partial<Ui>) => {
+    const controls: trickUi.Controls = { hits: [], focus: null },
+      screen = new Terminal(100, 30);
+    try {
+      const state = ui({
+        sidebar_open: true,
+        title_tricks: title,
+        trick_controls: controls,
+        message: "",
+        copy_mode: false,
+        ...extra,
+      });
+      screen.feed(frame(view, [], 100, 30, state));
+      return { row: screen.text().split("\n")[0], actions: controls.hits.map(hit => hit.action) };
+    } finally {
+      screen.destroy();
+    }
+  };
+  expect(drawn({}).actions).toEqual(["home.dot"]);
+  for (const extra of [{ no_workspace: { focused: false } }, { dialog: Dialog.init({ rename: 1 }, "Tab") }]) {
+    const { row, actions } = drawn(extra);
+    expect(row).toContain("● [ + ]");
+    expect(actions).toEqual([]);
+  }
 });
