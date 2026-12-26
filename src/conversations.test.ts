@@ -1,7 +1,7 @@
 import { View as LiveView, Tokens } from "./usage/live";
 import { parseLabel } from "./activity/summary";
 import { test, expect } from "bun:test";
-import { Registry, Attachment, Actor } from "./conversations";
+import { Registry, Attachment, Actor, crowded_actors, max_actors } from "./conversations";
 import { Agent, Text } from "./agents";
 import { Snapshot, Child } from "./providers/snapshot";
 import { View } from "./activity/tools";
@@ -46,6 +46,63 @@ test("pruning keeps the conversations asked for with their parents and children"
   expect(r.items).toEqual([]);
   expect(r.get("codex", "root")).not.toBe(root);
   expect(r.get("codex", "next").id).toBeGreaterThan(orphan.id);
+});
+/** A root with finished subagents, the oldest first, that fills `r` up to `total`. */
+function family(r: Registry, total: number) {
+  const root = r.get("codex", "root");
+  while (r.items.length < total) {
+    const child = r.get("codex", `child-${r.items.length}`);
+    r.linkChild(root, child);
+    child.state.state = "idle";
+    child.observed_at = r.items.length;
+  }
+  return root;
+}
+test("a crowded registry forgets its oldest finished subagents", () => {
+  const r = new Registry(),
+    root = family(r, max_actors);
+  expect(r.prune(new Set([root.id]))).toBe(true);
+  expect(r.items.length).toBe(crowded_actors);
+  expect(r.items[0]).toBe(root);
+  expect(r.find("codex", "child-1")).toBeNull();
+  expect(r.find("codex", `child-${max_actors - 1}`)).not.toBeNull();
+  expect(r.prune(new Set([root.id]))).toBe(false);
+  expect(r.get("codex", "new session").id).toBeGreaterThan(root.id);
+});
+test("a crowded registry keeps subagents that run, are shown or have some that run", () => {
+  const r = new Registry(),
+    root = family(r, max_actors),
+    [working, blocked, shown, owner, nested] = r.items.slice(1, 6);
+  working.state.state = "working";
+  blocked.state.state = "blocked";
+  nested.parent = owner.id;
+  nested.state.state = "working";
+  r.prune(new Set([root.id, shown.id]));
+  expect(r.items.length).toBe(crowded_actors);
+  expect(r.items.slice(0, 6)).toEqual([root, working, blocked, shown, owner, nested]);
+});
+test("a crowded registry never forgets main conversations", () => {
+  const r = new Registry();
+  while (r.items.length < max_actors) r.get("codex", `main-${r.items.length}`);
+  expect(r.prune(new Set(r.items.map(actor => actor.id)))).toBe(false);
+  expect(r.items.length).toBe(max_actors);
+});
+test("a snapshot does not bring finished subagents back into a crowded registry", () => {
+  const r = new Registry(),
+    root = family(r, crowded_actors),
+    snapshot = new Snapshot({ pane: 1, generation: 1n, pid: 1 } as Snapshot["request"], "root", "idle"),
+    listed = (session: string, state: Child["state"]) => {
+      const child = new Child();
+      child.session = session;
+      child.state = state;
+      return child;
+    };
+  snapshot.children_complete = true;
+  snapshot.observed_at = 1;
+  snapshot.children = [listed("finished", "idle"), listed("running", "working")];
+  r.observeChildren(root, snapshot, 1);
+  expect(r.find("codex", "finished")).toBeNull();
+  expect(r.find("codex", "running")?.parent).toBe(root.id);
 });
 test("attachments select stable actors and delayed hooks never change selection", () => {
   const r = new Registry(),
