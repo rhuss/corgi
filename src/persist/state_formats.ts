@@ -45,6 +45,7 @@ import * as r_aa8e37f85995 from "./revisions/20261212_031816_aa8e37f85995_store_
 import * as r_e45372a7e88f from "./revisions/20261213_205505_e45372a7e88f_keep_account_configuration_and_local_metadata_in";
 import * as r_d4aaf18a9b3d from "./revisions/20261202_103138_d4aaf18a9b3d_keep_workspace_activity_order";
 import * as r_904e5f6a3ee6 from "./revisions/20261124_225325_904e5f6a3ee6_retain_trick_account_and_public_environment_meta";
+import * as r_1d5ae3e53d44 from "./revisions/20261218_145858_1d5ae3e53d44_store_when_automatic_compaction_was_observed";
 
 export const revisions = [
   r_1dfaa1773956.revision,
@@ -92,10 +93,11 @@ export const revisions = [
   r_e45372a7e88f.revision,
   r_d4aaf18a9b3d.revision,
   r_904e5f6a3ee6.revision,
+  r_1d5ae3e53d44.revision,
 ];
 export const heads = {
   accounts: r_e45372a7e88f.revision.id,
-  state: r_904e5f6a3ee6.revision.id,
+  state: r_1d5ae3e53d44.revision.id,
   checkpoint: r_1dfaa1773956.revision.id,
   handoff: r_3a005bd21b0d.revision.id,
   workspaces: r_f4c12b1642bd.revision.id,
