@@ -3728,28 +3728,29 @@ function tintLayouts(set: TintSet): [string, View][] {
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 test("unset workspace tints draw today's sidebar in every layout", () => {
-  // Recorded from the sidebar before the tints existed (d668bb5a).
+  // Recorded from the sidebar before the tints existed (d668bb5a), with the
+  // tool count before its icon (#170).
   const expected: Record<string, string> = {
-    "auto-order off, split": "b4ce45e9a23fcf0e2e1feb3632e505ea748c9886bc8885c4691acaa9b7358192",
-    "auto-order off, focused": "07ca43be11d52c4aaba5c04b16eb5531db595f92d828e25599c4c59306b02643",
-    "auto-order off, workspaces drawer": "dc5c9a1e0aebe7a1ab741719f4795cdc4a6867967dc91259a550daf4c44d5f34",
+    "auto-order off, split": "9bab2b688fc5b4f56e570bdc260940438d6a8ce8d1b96bc6fe0c721e7f633ea4",
+    "auto-order off, focused": "97e297166ca56343d830d61b0eb59e7baa130dc3a3b43535549ee15519d32a0b",
+    "auto-order off, workspaces drawer": "04fac9d4999daa5d1a82bc7c0a8aa5518c8ac99374379f9fcce0e08ef375efd2",
     "auto-order off, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
-    "auto-order off, lists": "2209c57bf106b1e3340c977841f219dbe3d2449087dc83031bf326b702734bbf",
-    "stale, split": "8016ab28c68c875d8ca17be1aa7d4f6821fd9367d1847fccb08f9c91cc0f60f7",
-    "stale, focused": "4ddc0a8896168434035fb8365d506687f05659132e5a2120845afb2440a464b8",
-    "stale, workspaces drawer": "afa761cb9062e7f3ad4c0285ac5e4283c91af92e3a29cd820f4f6d98c821ae49",
+    "auto-order off, lists": "048fec74ffedc57f0ef102f6e287901a3e9c685db2134e385b6ffb2c25f4d9a4",
+    "stale, split": "0550f4af5e8af5f3ed965d72e7d4fa848731d2e12f426b704cbf2ab54d4b16f4",
+    "stale, focused": "4ae869193cc8b268da49a712d40b00e9ee4b86166b9e0f060d83a66e28f4a54d",
+    "stale, workspaces drawer": "2b311efd1adcdabf39638a8bcf8340fa0c9b21740f587d51f40605dda6cb9b1d",
     "stale, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
-    "stale, lists": "7666f2c97273616450fdb9a4eb48260a1a1351a6a35cdda01c2b84fdcfcd8eda",
-    "combined, split": "2eda688e2a3dd8899f06fcf2d98ce75f6fc7e41cf918a1555a4e9f938ffef5d3",
-    "combined, focused": "796061bea7d571412c70bb7069499ccbb63be444d8073d63a56d12b047968ef7",
-    "combined, workspaces drawer": "32670dd8cee9da094bd1d0089f69ae32acc75ea3ff1696a8f7410589f4b213a9",
+    "stale, lists": "c25b26bb268523cddcbdfc2fb7394e2460b2aa79bc62f560516275a867bfe7fb",
+    "combined, split": "6bdfd41721d506846f24012ead5b891dbbdcff43f5791cb6d87936923e8a7a35",
+    "combined, focused": "c41c553247a12946b6033ebe4d7e843703a6e4c7043c1e7f79a802a099338d2f",
+    "combined, workspaces drawer": "07615ce831f6fb29a9089fbf41b9259d67b6fbd5d76e11c5d2bea645122b1803",
     "combined, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
-    "combined, lists": "75440609e514feb20b7ced88dbe0c3827c0505a1ea5ab68a9cc86f5dda0da223",
-    "two machines, split": "071a31d8566c3cafb2084a14eaed90c373db6bc9b6c2793fcab5e8a6ed3920eb",
-    "two machines, focused": "d213f4a6b1c36ea738de78f6801a7895e747ac22657974d13c332fda24f6451f",
-    "two machines, workspaces drawer": "767daa2dd0ca2e4474e3bd9023501d1702c26b52b308ff8b8234cd2a65817253",
+    "combined, lists": "03956f91077399fd53f0f1f54dffbdd0c537c01cdc0cf5d0a13b3976cae92c04",
+    "two machines, split": "e66cdaaa6604ae5d28efe06a64664e00b4a8b9e78eb363c6bc5ccbac363430f5",
+    "two machines, focused": "9780747a54d6fc6f05219c78fb0459ba601251d50560a3b59957b5261fd9b259",
+    "two machines, workspaces drawer": "09acb07ff37221ec97b4bd4e7254ea1e97c859441e1e3c189c98c7a75f7d38b4",
     "two machines, agents drawer": "1f41953defdefe7a665de145896653d07b5863674388ebee915e1715366c688a",
-    "two machines, lists": "1d48f73c07cad76230689513ccd4e8d63d33436501f596ee1d992c296c285c98",
+    "two machines, lists": "9ed9605275ed91fe71d317f2abb268127443492556107422aa6ae6c523ea46b3",
   };
   const recorded: Record<string, string> = {};
   for (const [set_name, set] of tintSets())
