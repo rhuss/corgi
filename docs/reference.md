@@ -142,11 +142,12 @@ A pane takes its size from the last-used viewer displaying it; other viewers
 clip or pad it. Hidden panes keep their last size.
 
 In the tmux preset, **prefix l** returns to the last visited tab in the current
-workspace, and **prefix L** returns to the last visited workspace. Press again
-to toggle back. Each viewer keeps its own history, including shell tabs. If the
-previous target has been closed, Corgi shows a notice and keeps the current
-selection. The `last-tab` and `last-workspace` actions can also be bound in any
-preset through the shortcut editor.
+workspace, and **prefix L** returns to the last visited workspace, on any
+machine. Press again to toggle back. Each viewer keeps its own history,
+including shell tabs. If the previous target has been closed or archived, or
+its machine was removed or has stopped reconnecting, Corgi shows a notice and
+keeps the current selection. The `last-tab` and `last-workspace` actions can
+also be bound in any preset through the shortcut editor.
 
 After a crash or reboot, Corgi restores saved layout and output. Recorded agent
 sessions return dormant and resume when their pane enters focus; other panes

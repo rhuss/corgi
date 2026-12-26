@@ -34,7 +34,6 @@ export class State {
   workspace_id = 0;
   /** Explicit navigation takes precedence over attachment defaults. */
   revision = 0;
-  previous_workspace: number | null = null;
   entries: Entry[] = [];
 
   /** The current workspace's place in `store`; with none active, past its end. */
@@ -54,17 +53,8 @@ export class State {
   }
   switchWorkspace(store: Workspaces, id: number): void {
     if (store.loaded && store.index(id) === null) throw Error("NoWorkspace");
-    const current = this.current(store);
-    // Leaving an archived workspace keeps the live one before it.
-    if (current.id !== id && !current.archived) this.previous_workspace = current.id;
     if (this.revision === 0 || this.workspace_id !== id) this.revision++;
     this.workspace_id = id;
-  }
-  /** The workspace switched from, unless it has since closed or been archived. */
-  lastWorkspace(store: Workspaces): number | null {
-    const id = this.previous_workspace;
-    const ws = store.items.find(w => w.id === id);
-    return ws && !ws.archived && ws.id !== this.current(store).id ? ws.id : null;
   }
   focus(store: Workspaces, id: number, remember = true): void {
     const ws = this.current(store),

@@ -758,6 +758,8 @@ export class Controller {
   /** Every machine this viewer shows, the current one among them. */
   machines: Machine[] = [];
   private readonly machines_by_id = new Map<number, Machine>();
+  /** Where `last-workspace` goes. A replaced daemon's ids go with its navigation. */
+  private last_workspace: { key: viewerRef.Workspace; navigation: Navigation } | null = null;
   /** The machine whose workspaces the sidebar lists, or null for all. */
   machine_filter: Machine | null = null;
   /** Shows another machine, on one of its workspaces or agents when given:
@@ -858,6 +860,7 @@ export class Controller {
   switchMachine(machine: Machine): void {
     this.adopt(machine);
     if (machine === this.machine) return;
+    this.leaveWorkspace();
     this.closeMachineUi();
     this.cancelInput();
     // Its link under the pointer isn't anymore.
@@ -1239,6 +1242,7 @@ export class Controller {
     if (this.input_state.tab_drag) this.input_state.tab_drag.cancelled = true;
     this.dismissName();
     this.closeMenu();
+    if (id !== this.current().id) this.leaveWorkspace();
     this.navigation.switchWorkspace(this.runtime.workspaces, id);
     if (this.current().archived) this.unarchive_pending = id;
     this.visitWorkspace(id);
@@ -1252,6 +1256,33 @@ export class Controller {
     this.rememberAgent();
     this.dirty = true;
     this.observeFocus();
+  }
+  /** Remembers the workspace shown as the last one. An archived one leaves
+   * the live one before it. */
+  private leaveWorkspace(): void {
+    const { id, archived } = this.current();
+    if (id && !archived) this.last_workspace = { key: this.workspaceRef(id), navigation: this.navigation };
+  }
+  /** Runs `go` without the workspace it leaves becoming the last one: a
+   * machine shows the one it had open before a jump reaches its own. */
+  passingThrough(go: () => void): void {
+    const last = this.last_workspace;
+    try {
+      go();
+    } finally {
+      this.last_workspace = last;
+    }
+  }
+  /** The workspace shown before this one, on any machine, unless it has since
+   * closed, been archived or gone out of reach. */
+  private lastWorkspace(): viewerRef.Workspace | null {
+    const last = this.last_workspace,
+      row = last && this.rowOf(last.key);
+    if (!row || row.machine.navigation !== last.navigation) return null;
+    const ws = row.machine.runtime.workspaces.items.find(w => w.id === row.id);
+    if (!ws || ws.archived) return null;
+    if (row.machine === this.machine) return ws.id === this.current().id ? null : last.key;
+    return row.machine.presence().stopped ? null : last.key;
   }
   private closeWorkspace(id: number, close_contents: boolean): void {
     if (this.runtime.workspaces.index(id) === null) throw Error("NoWorkspace");
@@ -5076,8 +5107,8 @@ export class Controller {
       case "workspace-prev":
         return this.navigateWorkspace(act.name === "workspace-next");
       case "last-workspace": {
-        const id = this.navigation.lastWorkspace(this.runtime.workspaces);
-        if (id !== null) this.switchWorkspace(id);
+        const last = this.lastWorkspace();
+        if (last !== null) this.selectRow(last);
         else this.notice(i18n.t` No previous workspace`);
         break;
       }

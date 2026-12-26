@@ -129,7 +129,7 @@ export async function run(
     view.adopt(endpoint.machine);
     endpoint.controller = view;
   }
-  view.switchMachine(active.machine);
+  view.passingThrough(() => view.switchMachine(active!.machine));
   if (unreadable)
     view.notice(`Saved machines not loaded (${errors.name(unreadable) ?? "error"}); see corgi machine list`);
   let quit = false;

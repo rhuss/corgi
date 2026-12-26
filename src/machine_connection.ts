@@ -330,10 +330,18 @@ export class Endpoint {
       this.activate();
       return;
     }
-    if ("workspace" in at) this.view().switchWorkspace(at.workspace);
+    const view = this.view(),
+      { runtime } = this.machine;
+    if ("workspace" in at) view.passingThrough(() => view.switchWorkspace(at.workspace));
+    else if (runtime.workspaces.loaded) view.passingThrough(() => show(view, at));
     else {
-      if (this.machine.runtime.workspaces.loaded) show(this.view(), at);
-      else this.focus = { at, instance };
+      // Its workspace shows meanwhile, when the saved rows have it.
+      const id =
+        "pane" in at
+          ? runtime.workspaces.owner(at.pane)?.id
+          : agentRows.sessions(runtime).find(s => s.id === at.headless)?.workspace;
+      if (id) view.passingThrough(() => view.switchWorkspace(id));
+      this.focus = { at, instance };
     }
     this.activate();
   }

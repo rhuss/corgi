@@ -16,6 +16,7 @@ import * as machine_update from "./machine_update";
 import { Controller } from "./controller";
 import * as worktrees from "./fixtures/worktrees";
 import { transport } from "./fixtures/transport";
+import * as viewerRef from "./viewer_ref";
 
 /** A daemon that keeps links, and drops the connection the first time it gets
  * a command, after running it, the way a network fails between the two. */
@@ -241,6 +242,154 @@ test("choosing a Corgi conversation a pane holds shows that pane", async () => {
   } finally {
     await endpoint.close();
   }
+});
+
+/** This computer and "work" in one view, which switches between them as the
+ * machine viewer does. Each has three workspaces of two tabs: 10 and 11 in 1. */
+function machinePair() {
+  const local = localEndpoint("/tmp/corgi-pair-test/control.sock", new Probe(), new Host()),
+    work = sshEndpoint(
+      { name: "work", target: "work", executable: "/corgi", socket: "/socket", home: "/home" },
+      new Probe(),
+      new Host(),
+    ),
+    view = new Controller(local.machine),
+    snapshot = (archived: number[] = [], ids = [1, 2, 3]) => ({
+      workspaces: ids.map(id => ({
+        id,
+        name: `workspace-${id}`,
+        cwd: "/tmp",
+        archived: archived.includes(id),
+        model: {
+          nodes: [{ pane: id * 10 }, { pane: id * 10 + 1 }],
+          tabs: [0, 1].map(i => ({ id: id * 10 + i, root: i, title: "" })),
+          revision: 0,
+        },
+      })),
+      panes: ids.flatMap(id =>
+        [0, 1].map(i => ({ id: id * 10 + i, workspace: id, tab: id * 10 + i, cols: 80, rows: 24 })),
+      ),
+    });
+  for (const e of [local, work]) {
+    e.controller = view;
+    e.status = "online";
+    view.adopt(e.machine);
+    view.receiveSnapshot(snapshot(), e.machine);
+  }
+  view.onMachine = (machine, focus) => {
+    const e = machine === work.machine ? work : local;
+    view.switchMachine(machine);
+    if (focus) e.choose(focus, e.instance);
+    else e.activate();
+  };
+  return {
+    local,
+    work,
+    view,
+    snapshot,
+    /** Presses the key; where that leads, and what it says. */
+    async back() {
+      view.message = "";
+      await view.perform({ name: "last-workspace" });
+      return [view.machine.name, view.focused()?.id, view.message];
+    },
+    async [Symbol.asyncDispose]() {
+      await local.close();
+      await work.close();
+    },
+  };
+}
+const none = " No previous workspace";
+
+test("last workspace goes back and forth between machines, to the pane left there", async () => {
+  await using m = machinePair();
+  m.view.focusPane(21);
+  // Work had 1 open, which the jump to 31 only passes through.
+  m.view.selectPane(viewerRef.pane(m.work.machine.id, 31));
+  expect(m.view.focused()?.id).toBe(31);
+  expect(await m.back()).toEqual(["local", 21, ""]);
+  expect(await m.back()).toEqual(["work", 31, ""]);
+  // Looking around in one workspace keeps the way back.
+  m.view.focusPane(30);
+  expect(await m.back()).toEqual(["local", 21, ""]);
+  expect(await m.back()).toEqual(["work", 30, ""]);
+  // Then a change of workspace on work counts there, as on one machine.
+  m.view.focusPane(20);
+  expect(await m.back()).toEqual(["work", 30, ""]);
+  // A row in the sidebar passes through work's open workspace too.
+  m.view.selectRow(m.view.workspaceRef(1, m.local.machine));
+  m.view.selectRow(m.view.workspaceRef(2, m.work.machine));
+  expect(await m.back()).toEqual(["local", 10, ""]);
+});
+
+test("last workspace counts one a machine opened on by itself", async () => {
+  await using m = machinePair();
+  m.view.onMachine(m.work.machine, null);
+  m.view.switchWorkspace(3);
+  expect(await m.back()).toEqual(["work", 10, ""]);
+});
+
+test("a jump to a machine yet to answer shows its workspace at once, and last workspace goes back", async () => {
+  for (const target of ["pane", "headless"]) {
+    await using m = machinePair();
+    const { runtime } = m.work.machine;
+    m.view.receiveSnapshot(
+      { ...m.snapshot(), headless_sessions: [{ id: 7, workspace: 2, provider: "claude" }] },
+      m.work.machine,
+    );
+    // Its rows are the saved ones until it answers.
+    runtime.workspaces.loaded = false;
+    m.view.onMachine(m.work.machine, target === "pane" ? { pane: 21 } : { headless: 7 });
+    expect([target, m.view.current().id]).toEqual([target, 2]);
+    expect(await m.back()).toEqual(["local", 10, ""]);
+    expect(await m.back()).toEqual(["work", 20, ""]);
+  }
+});
+
+test("last workspace reaches a reconnecting machine but not a stopped or removed one", async () => {
+  await using m = machinePair();
+  const leaveWork = () => {
+    m.view.selectPane(viewerRef.pane(m.work.machine.id, 21));
+    m.view.selectPane(viewerRef.pane(m.local.machine.id, 10));
+  };
+  for (const [status, expected] of [
+    ["offline", ["work", 21, ""]],
+    ["connecting", ["work", 21, ""]],
+    ["attention", ["local", 10, none]],
+    ["incompatible", ["local", 10, none]],
+  ] as const) {
+    m.work.status = "online";
+    leaveWork();
+    m.work.status = status;
+    expect([status, ...(await m.back())]).toEqual([status, ...expected]);
+  }
+  m.work.status = "online";
+  m.view.forget(m.work.machine);
+  expect(await m.back()).toEqual(["local", 10, none]);
+});
+
+test("last workspace finds nothing once its workspace is closed or archived, or its daemon replaced", async () => {
+  for (const change of ["closed", "archived", "replaced"]) {
+    await using m = machinePair();
+    m.view.selectPane(viewerRef.pane(m.work.machine.id, 21));
+    m.view.selectPane(viewerRef.pane(m.local.machine.id, 30));
+    // The new daemon's workspace 2 is another one.
+    if (change === "replaced") m.work.machine.forget();
+    m.view.receiveSnapshot(
+      m.snapshot(change === "archived" ? [2] : [], change === "closed" ? [1, 3] : undefined),
+      m.work.machine,
+    );
+    expect([change, ...(await m.back())]).toEqual([change, "local", 30, none]);
+  }
+});
+
+test("last workspace passes over an archived one on another machine to the live one before it", async () => {
+  await using m = machinePair();
+  m.view.receiveSnapshot(m.snapshot([3]), m.work.machine);
+  m.view.focusPane(20);
+  m.view.selectPane(viewerRef.pane(m.work.machine.id, 30));
+  m.view.selectPane(viewerRef.pane(m.work.machine.id, 10));
+  expect(await m.back()).toEqual(["local", 20, ""]);
 });
 
 test("switching away and back during viewer binding keeps history connected", async () => {

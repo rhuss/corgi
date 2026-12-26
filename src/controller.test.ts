@@ -620,6 +620,63 @@ test("last workspace records pane jumps and notices missing history", async () =
   }
 });
 
+test("last workspace ignores reselecting and reordering, and finds nothing once its target closes", async () => {
+  const s = controller(),
+    snapshot = folders("/a", "/b", "/c"),
+    back = async () => {
+      s.message = "";
+      await s.perform({ name: "last-workspace" });
+      return [s.current().id, s.message];
+    };
+  s.receiveSnapshot(snapshot);
+  try {
+    s.switchWorkspace(3);
+    s.switchWorkspace(3);
+    s.receiveSnapshot({ ...snapshot, workspaces: snapshot.workspaces.toReversed() });
+    expect(await back()).toEqual([1, ""]);
+    expect(await back()).toEqual([3, ""]);
+    s.switchWorkspace(2);
+    s.receiveSnapshot({
+      ...snapshot,
+      workspaces: snapshot.workspaces.filter(ws => ws.id !== 3),
+      panes: snapshot.panes.filter(p => p.workspace !== 3),
+    });
+    expect(await back()).toEqual([2, " No previous workspace"]);
+    expect(() => s.switchWorkspace(99)).toThrow("NoWorkspace");
+    expect(await back()).toEqual([2, " No previous workspace"]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
+test("last workspace passes over archived ones to the live workspace before them", async () => {
+  const s = controller(async () => ({})),
+    snapshot: any = folders("/a", "/b", "/c"),
+    back = async () => {
+      s.message = "";
+      await s.perform({ name: "last-workspace" });
+      return [s.current().id, s.message];
+    };
+  s.receiveSnapshot(snapshot);
+  try {
+    s.switchWorkspace(2);
+    snapshot.workspaces[0].archived = true;
+    s.receiveSnapshot(snapshot);
+    expect(await back()).toEqual([2, " No previous workspace"]);
+    // Leaving archived 1 for 3 keeps 2 as the one to go back to.
+    s.switchWorkspace(1);
+    s.switchWorkspace(3);
+    expect(await back()).toEqual([2, ""]);
+    s.switchWorkspace(1);
+    s.switchWorkspace(2);
+    expect(await back()).toEqual([2, " No previous workspace"]);
+    s.receiveSnapshot({ ...snapshot, workspaces: [], panes: [] });
+    expect(await back()).toEqual([0, " No previous workspace"]);
+  } finally {
+    viewer.close(s);
+  }
+});
+
 for (const archived of [false, true])
   test(`closing the last active workspace leaves a working create button (archives: ${archived})`, async () => {
     let snapshot: any = folders("/src/app", ...(archived ? ["/src/parked"] : []));
