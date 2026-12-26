@@ -1567,6 +1567,7 @@ export function frame(
             pointer.x,
             pointer.y,
             u.accounts,
+            null,
             patch,
             trick_icons,
             covered.length + 1,
